@@ -1,0 +1,61 @@
+# Local design docs and internal notes (not published)
+/docs/
+
+# Go build and test output
+/bin/
+/build/
+/dist/
+*.exe
+*.test
+*.out
+*.prof
+*.pprof
+*.coverprofile
+coverage.out
+coverage.html
+go.work
+go.work.sum
+
+# Node / React / Vite
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+**/.vite/
+*.tsbuildinfo
+.turbo/
+.cache/
+.parcel-cache/
+.eslintcache
+storybook-static/
+playwright-report/
+test-results/
+coverage/
+web/coverage/
+
+# Package manager logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Local runtime data
+/data/
+/tmp/
+*.log
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
