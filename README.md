@@ -2,117 +2,104 @@
 
 **The private enterprise agent platform.**
 
-iCode Work is self-hosted infrastructure where employees delegate real work to
-long-lived AI agents. Agents use files, skills, tools, memory, and shared team
-channels inside an isolated workspace — while IT keeps control of data, models,
-permissions, and audit.
+iCode Work gives employees long-lived AI agents they can hand real work to —
+inside their own company's infrastructure. Agents use files, skills, tools,
+memory, and shared team channels to get work done, while IT keeps control of
+data, models, access, and audit.
 
-> **Status: pre-alpha design.** No runnable platform exists yet.
+> **Status: pre-alpha.** This project is at the design stage; there is no
+> runnable product yet.
 
-## The problem
+## Why iCode Work exists
 
-Enterprises want employees to use agents for real work — not just chat — but
-cannot send that work to a cloud SaaS:
+Most AI tools stop at conversation. Real work is messier:
 
-- **Chatbots forget and cannot act.** They are stateless, confined to a text
-  box, and lose everything when a process restarts or a tab closes.
-- **Workflow builders force predefined graphs.** Open-ended knowledge work does
-  not fit a fixed sequence of nodes.
-- **Developer-local agent tools are not an enterprise system.** A CLI on one
-  laptop has no shared identity, durable execution, team workspace, sandbox
-  policy, or audit trail.
-- **Cloud products assume data can leave the building.** Regulated and
-  security-conscious organizations need self-hosting, private models, and
-  air-gapped operation.
+- **Chat assistants forget and cannot act.** They lose context, cannot touch
+  files or systems, and start over when a tab closes or a service restarts.
+- **Workflow builders require a blueprint.** Someone has to define every step
+  in advance, which does not fit open-ended work.
+- **Cloud tools assume data can leave the building.** Regulated and
+  security-conscious organizations cannot send internal files and systems to a
+  third-party service.
+- **Developer-only agents are not a team system.** A tool running on one
+  laptop has no shared workspace, oversight, or reliability.
 
-## What iCode Work is
+## What employees get
 
-An employee assigns a task to an agent in a channel. The agent runs it in an
-isolated sandbox, reads and writes real files, uses skills and tools, asks for
-approval before risky actions, survives crashes and multi-day waits, and
-returns finished artifacts — not just a message.
+- **Delegate the outcome, not the steps.** Describe what you need in a channel;
+  the agent works out how to do it.
+- **Finished results, not just replies.** Agents produce documents,
+  spreadsheets, reports, and updated files in a real workspace.
+- **Work that keeps going.** Tasks continue in the background and survive
+  restarts, deployments, and long waits for a human decision.
+- **A human in the loop when it matters.** Risky actions pause for approval;
+  the work does not hold up a machine while waiting.
+- **Shared team channels.** People and agents work together in one place, with
+  shared context instead of isolated chat windows.
+- **Agents that improve at the job.** A successful approach can be saved as a
+  reusable skill for the next time.
 
-The platform is built around these objects:
+## A day in the life
 
-- **Agent** — a long-lived worker with instructions, model, skills, connected
-  tools, permissions, and memory.
-- **Channel** — a shared team room where people and agents collaborate.
-- **Task / Run** — one delegated piece of work with a durable, replayable
-  timeline.
-- **Workspace** — versioned files and artifacts, snapshotted in object storage.
-- **Skill** — a reusable `SKILL.md` procedure an agent can follow or author.
-- **Approval** — a persisted gate on a risky action; waiting holds no worker.
-- **Admin** — users/roles, model providers, tool connections, sandbox limits,
-  audit, and usage.
+A procurement analyst needs 30 vendor contracts reviewed before renewal.
 
-It is deliberately **not** a workflow canvas, a chatbot wrapper, or a
-coding-only tool.
+1. She opens the `#vendor-renewals` channel and assigns the contracts to the
+   procurement agent.
+2. The agent reads the contracts and internal policy, builds an exceptions
+   register, and drafts a renewal memo.
+3. Before emailing Legal, the agent asks for approval.
+4. The analyst approves. The agent sends the memo and files the finished
+   documents in the workspace.
+5. A colleague follows up in the channel; the agent still has the task context.
+6. IT can see what was used, what the agent did, what was approved, and what it
+   cost.
 
-## Core principles
+The analyst delegated a task and approved a decision. She did not build a
+workflow or babysit a chat window.
 
-> An agent is a row in the database plus an ordered event timeline, not a
-> process.
+## What IT and security get
 
-1. **The agent loop runs in the worker, not in the sandbox.** A worker claims
-   one step (model call or tool-call batch), executes it, commits events and
-   state atomically, and releases the lease. Waiting for input or approval
-   holds no worker.
-2. **Two event classes.** Durable/replayable events have a monotonic
-   per-session sequence in PostgreSQL; ephemeral live progress is never durable
-   truth.
-3. **Stream is decoupled from the process.** The stateless API replays durable
-   events from `Last-Event-ID`, then follows best-effort PostgreSQL wakeups.
-   The database is authoritative.
-4. **Sandbox on demand.** Sandboxes start when work needs them; workspaces
-   persist as git bundles in object storage and restore into fresh sandboxes.
-   There is no silent fallback to host execution.
+- **Your data stays in your environment.** Run iCode Work on your own servers,
+  in a private cloud, or in an air-gapped network.
+- **Your choice of models.** Use commercial providers, private deployments, or
+  local models where required.
+- **Isolated execution.** Every task runs in a disposable, locked-down
+  workspace. There is no silent fallback to running untrusted work on the host.
+- **Control and accountability.** Decide who can use which agents and tools,
+  require approvals for sensitive actions, and review a complete history.
+- **No call-home.** The platform does not phone home or require a vendor
+  account.
+- **Self-hosting without drama.** One-command installation and offline
+  installation are launch requirements.
 
-## Architecture at a glance
+## Open-core model
 
-| Component | Responsibility |
-| --- | --- |
-| `icoded api` | Stateless HTTP/SSE API, auth, sessions, admin, live fan-out |
-| `icoded worker` | Claims steps, calls models, executes tool batches through `sandboxd` |
-| `icoded maintenance` | Lease recovery, stuck-run repair, orphan sandbox cleanup, outbox |
-| `icoded migrate` | Embedded database migrations |
-| `sandboxd` | Per-node sandbox supervisor; containerd/runc first, provider interface for stronger isolation tiers |
-| PostgreSQL 16+ | System of record, event log, queues, wakeups |
-| S3-compatible storage | Blobs, workspace snapshots, library (MinIO in development) |
-
-Sandboxes run per session/task as non-root, with a read-only root filesystem,
-dropped capabilities, seccomp/AppArmor confinement, cgroup v2 CPU/memory/PID
-limits, a size-limited workspace volume, no host container socket, and network
-egress disabled by default.
-
-## Open-core boundary
-
-iCode Work is open core. The public core is complete and useful for one team
-or self-hoster. Enterprise capabilities live in a separate private repository
-under commercial terms.
+iCode Work is open core. The open-source core is complete and useful for a
+single team or self-hoster. Larger organizations can add a separate commercial
+edition.
 
 | Open-source core | Enterprise edition (separate, commercial) |
 | --- | --- |
-| Control plane (`api`, `worker`, `maintenance`, `migrate`) and `sandboxd` | SSO/OIDC/SAML/LDAP, SCIM, multi-org/department RBAC/ABAC |
-| Postgres event log, sessions, runs/steps, checkpoints, approvals, SSE replay | Policy engine, approval chains, WORM audit export, SIEM, retention/legal hold, DLP |
-| Agent loop, model adapters (OpenAI-compatible, Anthropic, DeepSeek, Ollama) | Quotas, chargeback/showback/billing, enterprise connectors |
-| Skills (`SKILL.md`), MCP client, basic tool execution | HA/multi-replica orchestration, Helm/operator, backup/DR, signed releases/SBOM |
-| Workspace files, object storage, basic library | Advanced isolation tiers (gVisor/Kata/microVM), dedicated worker pools |
-| Basic runc isolation, basic approvals, local audit/usage | Enterprise admin UI |
-| Local admin auth, users/roles, minimal React workbench UI | |
-| Docker Compose quickstart, public API, embed SDK | |
+| Agent workspace, shared channels, tasks, files, skills, and tools | Company-wide sign-in (SSO), directory sync, departments and roles |
+| Risk approvals, local admin, users and roles, audit history, usage view | Policy engine, approval chains, compliance-grade audit and export, retention, DLP |
+| Self-hosting, private and local models, air-gapped installation | High availability, backup and disaster recovery, enterprise admin console |
+| Public API and embed SDK | Advanced isolation tiers, dedicated worker pools, cost allocation and billing |
 
-The core contains no artificial limits and no stubs pretending to be enterprise
-features.
+The open-source core has no artificial limits and no empty placeholders for
+paid features.
 
-## Quickstart (placeholder)
+## What iCode Work is not
 
-One-command self-hosting with Docker Compose is a launch requirement:
+- Not a workflow canvas where someone draws every step.
+- Not a chatbot wrapper around a model.
+- Not a coding-only tool.
+- Not a cloud service that requires your data to leave your building.
 
-- PostgreSQL 16+
-- MinIO (or external S3-compatible storage)
-- `icoded` (API, worker, maintenance, migrations)
-- `sandboxd` (host-level sandbox supervisor)
+## Status
 
-The full Compose quickstart lands after the event store, worker loop, sandbox
-backend, and auth/setup wizard are implemented. Air-gapped installation — local
-models, mirrored images, no external CDN, no telemetry — is a first-class goal.
+iCode Work is at **pre-alpha**. We are building it in order: durable agent
+execution, safe isolated workspaces, private self-hosted setup, a simple web
+workbench, and extension points for enterprise deployments.
+
+The one-command self-hosted quickstart and air-gapped installation will arrive
+once those foundations are in place.
