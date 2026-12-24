@@ -1,5 +1,9 @@
 # iCode Work
 
+<p align="center">
+  <img src=".github/assets/branding/banner.png" alt="iCode Work — Delegate the work. Keep the control. Private enterprise agent platform." width="100%" />
+</p>
+
 **The private enterprise agent platform.**
 
 iCode Work gives employees long-lived AI agents they can hand real work to —
