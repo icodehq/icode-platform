@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/icodehq/icode-platform/internal/events"
+	"github.com/icodehq/icode-platform/internal/harness"
+)
+
+const testDatabaseEnv = "ICODE_TEST_DATABASE_URL"
+
+var (
+	testMigrateOnce sync.Once
+	testMigrateErr  error
+)
+
+func testStore(t *testing.T) (*Store, context.Context) {
+	t.Helper()
+	dsn := os.Getenv(testDatabaseEnv)
+	if dsn == "" {
+		t.Skipf("%s is not set; skipping PostgreSQL integration test", testDatabaseEnv)
+	}
+	ctx := context.Background()
+	testMigrateOnce.Do(func() {
+		testMigrateErr = Migrate(ctx, dsn)
+	})
+	if testMigrateErr != nil {
+		t.Fatalf("migrate test database: %v", testMigrateErr)
+	}
+	st, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.pool.Exec(ctx,
+		`TRUNCATE TABLE approvals, outbox, events, steps, runs, sessions, agents RESTART IDENTITY CASCADE`,
+	); err != nil {
+		t.Fatalf("truncate test tables: %v", err)
+	}
+	return st, ctx
+}
+
+func testAgentConfig() harness.AgentConfig {
+	return harness.AgentConfig{
+		Instructions: "You are a test agent.",
+		Model:        harness.ModelConfig{Provider: "ollama", Model: "test-model"},
+		StopWhen:     harness.StopPolicy{MaxSteps: 10, MaxToolCalls: 10},
+	}
+}
+
+func testInput(text string) harness.AgentInputPayload {
+	return harness.AgentInputPayload{
+		Kind:    harness.AgentInputKindMessage,
+		Content: []harness.ContentBlock{{Type: harness.ContentTypeText, Text: text}},
+	}
+}
+
+func seedSession(t *testing.T, st *Store, ctx context.Context) (Agent, Session) {
+	t.Helper()
+	agent, err := st.CreateAgent(ctx, "test agent", testAgentConfig())
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	session, err := st.CreateSession(ctx, agent.ID, "test session")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return agent, session
+}
+
+func TestSubmitInputAndIdempotency(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+
+	first, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1")
+	if err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	if first.Deduplicated {
+		t.Fatal("first submit marked deduplicated")
+	}
+	if first.Event.Sequence != 1 || first.Event.Kind != events.KindAgentInput {
+		t.Fatalf("event = %+v", first.Event)
+	}
+	if first.RunID == "" || first.StepID == "" {
+		t.Fatalf("run/step missing: %+v", first)
+	}
+	if first.Event.RunID != first.RunID {
+		t.Fatalf("event run id = %q, want %q", first.Event.RunID, first.RunID)
+	}
+
+	var nextSeq int64
+	if err := st.pool.QueryRow(ctx, `SELECT next_sequence FROM sessions WHERE id = $1::uuid`, session.ID).Scan(&nextSeq); err != nil {
+		t.Fatalf("query next_sequence: %v", err)
+	}
+	if nextSeq != 2 {
+		t.Fatalf("next_sequence = %d, want 2", nextSeq)
+	}
+
+	// Retry with the same idempotency key must return the original event and
+	// create no new rows.
+	second, err := st.SubmitInput(ctx, session.ID, testInput("hello again"), "idem-1")
+	if err != nil {
+		t.Fatalf("SubmitInput retry: %v", err)
+	}
+	if !second.Deduplicated || second.Event.ID != first.Event.ID || second.Event.Sequence != first.Event.Sequence {
+		t.Fatalf("retry result = %+v, want original event", second)
+	}
+
+	// A new input while the run is queued is appended to the same run without
+	// creating another step.
+	third, err := st.SubmitInput(ctx, session.ID, testInput("second message"), "idem-2")
+	if err != nil {
+		t.Fatalf("SubmitInput second: %v", err)
+	}
+	if third.Deduplicated || third.Event.Sequence != 2 || third.RunID != first.RunID {
+		t.Fatalf("third result = %+v", third)
+	}
+
+	var (
+		runs    int
+		steps   int
+		eventsN int
+	)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM runs`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM steps`).Scan(&steps); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM events`).Scan(&eventsN); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || steps != 1 || eventsN != 2 {
+		t.Fatalf("runs=%d steps=%d events=%d, want 1/1/2", runs, steps, eventsN)
+	}
+}
+
+func TestAppendEventConcurrentOrder(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+
+	const n = 12
+	var wg sync.WaitGroup
+	results := make(chan events.Durable, n)
+	errs := make(chan error, n)
+
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			payload, err := json.Marshal(harness.AgentInputPayload{
+				Kind:    harness.AgentInputKindMessage,
+				Content: []harness.ContentBlock{{Type: harness.ContentTypeText, Text: fmt.Sprintf("msg-%d", i)}},
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			ev, err := st.AppendEvent(ctx, session.ID, "", "",
+				events.Draft{Kind: events.KindAgentInput, Payload: payload},
+				fmt.Sprintf("key-%d", i),
+			)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- ev
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("AppendEvent error: %v", err)
+	}
+	seen := make(map[int64]bool, n)
+	for ev := range results {
+		if ev.Sequence < 1 {
+			t.Fatalf("bad sequence: %+v", ev)
+		}
+		if seen[ev.Sequence] {
+			t.Fatalf("duplicate sequence %d", ev.Sequence)
+		}
+		seen[ev.Sequence] = true
+	}
+	for seq := int64(1); seq <= n; seq++ {
+		if !seen[seq] {
+			t.Fatalf("missing sequence %d", seq)
+		}
+	}
+}
+
+func TestClaimLoadHeartbeatAndComplete(t *testing.T) {
+	st, ctx := testStore(t)
+	agent, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+
+	claim, ok, err := st.ClaimStep(ctx, "worker-1", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("ClaimStep: ok=%v err=%v", ok, err)
+	}
+	if claim.StepID == "" || claim.RunID == "" || claim.SessionID != session.ID {
+		t.Fatalf("claim = %+v", claim)
+	}
+	if claim.Kind != harness.StepModelCall || claim.Fence != 1 || claim.Attempt != 1 {
+		t.Fatalf("claim fields = %+v", claim)
+	}
+
+	if _, ok, err := st.ClaimStep(ctx, "worker-2", 30*time.Second); err != nil || ok {
+		t.Fatalf("second claim while leased: ok=%v err=%v", ok, err)
+	}
+
+	input, err := st.LoadStepInput(ctx, claim)
+	if err != nil {
+		t.Fatalf("LoadStepInput: %v", err)
+	}
+	if input.Agent.Model.Model != "test-model" || input.Step.Kind != harness.StepModelCall {
+		t.Fatalf("input agent/step = %+v / %+v", input.Agent, input.Step)
+	}
+	if len(input.History) != 1 || input.History[0].Kind != events.KindAgentInput {
+		t.Fatalf("history = %+v", input.History)
+	}
+	if input.State.StepCount != 0 || input.State.ToolCallCount != 0 || input.Runtime.SessionID != session.ID {
+		t.Fatalf("state/runtime = %+v / %+v", input.State, input.Runtime)
+	}
+
+	ok, err = st.HeartbeatStep(ctx, claim, time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("HeartbeatStep: ok=%v err=%v", ok, err)
+	}
+	badClaim := claim
+	badClaim.Fence++
+	if ok, err := st.HeartbeatStep(ctx, badClaim, time.Minute); err != nil || ok {
+		t.Fatalf("stale heartbeat: ok=%v err=%v", ok, err)
+	}
+
+	payload, err := json.Marshal(harness.ModelOutputPayload{
+		Provider:     agent.Config.Model.Provider,
+		Model:        agent.Config.Model.Model,
+		Content:      []harness.ContentBlock{{Type: harness.ContentTypeText, Text: "hi"}},
+		FinishReason: harness.FinishStop,
+		Usage:        harness.Usage{InputTokens: 5, OutputTokens: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.CommitOutcome(ctx, claim, harness.StepOutcome{
+		Events:    []events.Draft{{Kind: events.KindModelOutput, Payload: payload}},
+		Signal:    harness.SignalComplete,
+		StoppedBy: harness.StoppedByModel,
+		Usage:     harness.Usage{InputTokens: 5, OutputTokens: 3},
+	})
+	if err != nil {
+		t.Fatalf("CommitOutcome: %v", err)
+	}
+	if result.RunStatus != "completed" || len(result.EventIDs) != 1 {
+		t.Fatalf("commit result = %+v", result)
+	}
+
+	var (
+		stepStatus string
+		runStatus  string
+		eventsN    int
+	)
+	if err := st.pool.QueryRow(ctx, `SELECT status FROM steps WHERE id = $1::uuid`, claim.StepID).Scan(&stepStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1::uuid`, claim.RunID).Scan(&runStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM events`).Scan(&eventsN); err != nil {
+		t.Fatal(err)
+	}
+	if stepStatus != "succeeded" || runStatus != "completed" || eventsN != 2 {
+		t.Fatalf("step=%q run=%q events=%d", stepStatus, runStatus, eventsN)
+	}
+
+	// Committing the same lease again must be rejected by fencing.
+	if _, err := st.CommitOutcome(ctx, claim, harness.StepOutcome{
+		Signal: harness.SignalComplete,
+	}); !errors.Is(err, ErrStaleLease) {
+		t.Fatalf("second commit error = %v, want ErrStaleLease", err)
+	}
+}
+
+func TestReleaseAndStaleFenceRejected(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+
+	claim1, ok, err := st.ClaimStep(ctx, "worker-1", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("claim 1: ok=%v err=%v", ok, err)
+	}
+	released, err := st.ReleaseStep(ctx, claim1)
+	if err != nil || !released {
+		t.Fatalf("ReleaseStep: released=%v err=%v", released, err)
+	}
+	if ok, err := st.HeartbeatStep(ctx, claim1, time.Minute); err != nil || ok {
+		t.Fatalf("heartbeat after release: ok=%v err=%v", ok, err)
+	}
+
+	claim2, ok, err := st.ClaimStep(ctx, "worker-2", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("claim 2: ok=%v err=%v", ok, err)
+	}
+	if claim2.StepID != claim1.StepID {
+		t.Fatalf("claim2 step = %q, want %q", claim2.StepID, claim1.StepID)
+	}
+	if claim2.Fence <= claim1.Fence {
+		t.Fatalf("fence did not advance: claim1=%d claim2=%d", claim1.Fence, claim2.Fence)
+	}
+
+	if _, err := st.CommitOutcome(ctx, claim1, harness.StepOutcome{
+		Signal: harness.SignalComplete,
+	}); !errors.Is(err, ErrStaleLease) {
+		t.Fatalf("stale commit error = %v, want ErrStaleLease", err)
+	}
+	if _, err := st.CommitOutcome(ctx, claim2, harness.StepOutcome{
+		Signal: harness.SignalComplete,
+	}); err != nil {
+		t.Fatalf("current worker commit failed: %v", err)
+	}
+}
+
+func TestCommitContinueCreatesNextStep(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	claim, ok, err := st.ClaimStep(ctx, "worker-1", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+
+	calls := []harness.ToolCall{{CallID: "c1", Name: "shell", Arguments: json.RawMessage(`{"cmd":"ls"}`)}}
+	nextPayload, err := json.Marshal(harness.ToolBatchPayload{Calls: calls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelOutput, err := json.Marshal(harness.ModelOutputPayload{
+		Content: []harness.ContentBlock{{
+			Type:      harness.ContentTypeToolCall,
+			CallID:    "c1",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"cmd":"ls"}`),
+		}},
+		FinishReason: harness.FinishToolCalls,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := st.CommitOutcome(ctx, claim, harness.StepOutcome{
+		Events: []events.Draft{{Kind: events.KindModelOutput, Payload: modelOutput}},
+		Signal: harness.SignalContinue,
+		Next:   &harness.NextStep{Kind: harness.StepToolBatch, Payload: nextPayload},
+	})
+	if err != nil {
+		t.Fatalf("CommitOutcome: %v", err)
+	}
+	if result.NextStepID == "" || result.RunStatus != "queued" {
+		t.Fatalf("result = %+v", result)
+	}
+
+	var count int
+	if err := st.pool.QueryRow(ctx,
+		`SELECT count(*) FROM steps WHERE run_id = $1::uuid AND kind = 'tool_batch' AND status = 'pending'`,
+		claim.RunID,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("pending tool_batch steps = %d, want 1", count)
+	}
+
+	claim2, ok, err := st.ClaimStep(ctx, "worker-2", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("claim next step: ok=%v err=%v", ok, err)
+	}
+	if claim2.StepID != result.NextStepID || claim2.Kind != harness.StepToolBatch {
+		t.Fatalf("claim2 = %+v", claim2)
+	}
+	input, err := st.LoadStepInput(ctx, claim2)
+	if err != nil {
+		t.Fatalf("LoadStepInput next: %v", err)
+	}
+	if input.State.StepCount != 1 || len(input.History) != 2 {
+		t.Fatalf("state/history = %+v / len %d", input.State, len(input.History))
+	}
+	if input.Step.Kind != harness.StepToolBatch || len(input.Step.Payload) == 0 {
+		t.Fatalf("next step = %+v", input.Step)
+	}
+}
+
+func TestCommitWaitApprovalPersistsApprovals(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	claim, ok, err := st.ClaimStep(ctx, "worker-1", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+
+	approvals := []harness.ApprovalRequest{
+		{
+			ToolCallID: "c1",
+			ToolName:   "shell",
+			Title:      "Run shell command?",
+			Arguments:  json.RawMessage(`{"cmd":"rm -rf /tmp/x"}`),
+		},
+	}
+	result, err := st.CommitOutcome(ctx, claim, harness.StepOutcome{
+		Signal:           harness.SignalWaitApproval,
+		StoppedBy:        harness.StoppedByApproval,
+		PendingApprovals: approvals,
+	})
+	if err != nil {
+		t.Fatalf("CommitOutcome: %v", err)
+	}
+	if result.RunStatus != "waiting_approval" || result.NextStepID != "" {
+		t.Fatalf("result = %+v", result)
+	}
+
+	var (
+		status    string
+		runStatus string
+		pending   int
+	)
+	if err := st.pool.QueryRow(ctx, `SELECT status FROM steps WHERE id = $1::uuid`, claim.StepID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1::uuid`, claim.RunID).Scan(&runStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE run_id = $1::uuid AND status = 'pending'`, claim.RunID).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if status != "succeeded" || runStatus != "waiting_approval" || pending != 1 {
+		t.Fatalf("step=%q run=%q pending=%d", status, runStatus, pending)
+	}
+	if _, ok, err := st.ClaimStep(ctx, "worker-2", 30*time.Second); err != nil || ok {
+		t.Fatalf("waiting_approval run must not be claimable: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestCommitFailedAppendsRunFailed(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	claim, ok, err := st.ClaimStep(ctx, "worker-1", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+
+	result, err := st.CommitOutcome(ctx, claim, harness.StepOutcome{
+		Signal:  harness.SignalFailed,
+		Failure: &harness.Failure{Code: "model_error", Message: "provider failed"},
+	})
+	if err != nil {
+		t.Fatalf("CommitOutcome: %v", err)
+	}
+	if result.RunStatus != "failed" || len(result.EventIDs) != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+
+	var (
+		stepStatus string
+		runStatus  string
+		errorCode  string
+		errorMsg   string
+		kind       string
+	)
+	if err := st.pool.QueryRow(ctx, `SELECT status FROM steps WHERE id = $1::uuid`, claim.StepID).Scan(&stepStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT status, COALESCE(error_code, ''), COALESCE(error_message, '') FROM runs WHERE id = $1::uuid`, claim.RunID).Scan(&runStatus, &errorCode, &errorMsg); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT kind FROM events ORDER BY sequence DESC LIMIT 1`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if stepStatus != "failed" || runStatus != "failed" || errorCode != "model_error" || errorMsg != "provider failed" || kind != string(events.KindRunFailed) {
+		t.Fatalf("step=%q run=%q code=%q msg=%q lastEvent=%q", stepStatus, runStatus, errorCode, errorMsg, kind)
+	}
+}
