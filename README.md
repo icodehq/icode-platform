@@ -1,12 +1,12 @@
-# iCode Work
+# iCode Platform
 
 <p align="center">
-  <img src=".github/assets/branding/banner.png" alt="iCode Work — Delegate the work. Keep the control. Private enterprise agent platform." width="100%" />
+  <img src=".github/assets/branding/banner.png" alt="iCode Platform — Delegate the work. Keep the control. Private enterprise agent platform." width="100%" />
 </p>
 
 **The private enterprise agent platform.**
 
-iCode Work gives employees long-lived AI agents they can hand real work to —
+iCode Platform gives employees long-lived AI agents they can hand real work to —
 inside their own company's infrastructure. Agents use files, skills, tools,
 memory, and shared team channels to get work done, while IT keeps control of
 data, models, access, and audit.
@@ -14,7 +14,7 @@ data, models, access, and audit.
 > **Status: pre-alpha.** This project is at the design stage; there is no
 > runnable product yet.
 
-## Why iCode Work exists
+## Why iCode Platform exists
 
 Most AI tools stop at conversation. Real work is messier:
 
@@ -63,7 +63,7 @@ workflow or babysit a chat window.
 
 ## What IT and security get
 
-- **Your data stays in your environment.** Run iCode Work on your own servers,
+- **Your data stays in your environment.** Run iCode Platform on your own servers,
   in a private cloud, or in an air-gapped network.
 - **Your choice of models.** Use commercial providers, private deployments, or
   local models where required.
@@ -78,7 +78,7 @@ workflow or babysit a chat window.
 
 ## Open-core model
 
-iCode Work is open core. The open-source core is complete and useful for a
+iCode Platform is open core. The open-source core is complete and useful for a
 single team or self-hoster. Larger organizations can add a separate commercial
 edition.
 
@@ -92,7 +92,7 @@ edition.
 The open-source core has no artificial limits and no empty placeholders for
 paid features.
 
-## What iCode Work is not
+## What iCode Platform is not
 
 - Not a workflow canvas where someone draws every step.
 - Not a chatbot wrapper around a model.
@@ -101,7 +101,7 @@ paid features.
 
 ## Status
 
-iCode Work is at **pre-alpha**. We are building it in order: durable agent
+iCode Platform is at **pre-alpha**. We are building it in order: durable agent
 execution, safe isolated workspaces, private self-hosted setup, a simple web
 workbench, and extension points for enterprise deployments.
 

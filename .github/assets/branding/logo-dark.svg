@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="460" height="128" viewBox="0 0 460 128" role="img" aria-label="iCode Work — private enterprise agent platform">
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="128" viewBox="0 0 560 128" role="img" aria-label="iCode Platform — private enterprise agent platform">
   <g transform="translate(-15.55,-2.91) scale(1.0455)"><path d="M34 30 L70 64 L34 98 L46 108 L94 64 L46 20 Z" fill="#3FB950"/><rect x="74" y="86" width="34" height="14" rx="7" fill="#8B949E"/></g>
-  <text x="120" y="75" font-family="Inter, sans-serif" font-size="56" font-weight="700" letter-spacing="-1.6" fill="#F0F6FC">iCode Work</text>
+  <text x="120" y="75" font-family="Inter, sans-serif" font-size="52" font-weight="700" letter-spacing="-1.4" fill="#F0F6FC">iCode Platform</text>
   <text x="122" y="101" font-family="Inter, sans-serif" font-size="10.5" font-weight="600" letter-spacing="2.1" fill="#8B949E">PRIVATE ENTERPRISE AGENT PLATFORM</text>
 </svg>
