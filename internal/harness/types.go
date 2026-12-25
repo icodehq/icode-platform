@@ -282,6 +282,7 @@ const (
 	StreamStepStart      StreamPartType = "step-start"
 	StreamTextDelta      StreamPartType = "text-delta"
 	StreamReasoningDelta StreamPartType = "reasoning-delta"
+	StreamToolInputDelta StreamPartType = "tool-input-delta"
 	StreamToolCall       StreamPartType = "tool-call"
 	StreamToolResult     StreamPartType = "tool-result"
 	StreamToolError      StreamPartType = "tool-error"
