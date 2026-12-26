@@ -215,7 +215,7 @@ func TestClaimLoadHeartbeatAndComplete(t *testing.T) {
 	if claim.StepID == "" || claim.RunID == "" || claim.SessionID != session.ID {
 		t.Fatalf("claim = %+v", claim)
 	}
-	if claim.Kind != harness.StepModelCall || claim.Fence != 1 || claim.Attempt != 1 {
+	if claim.Kind != harness.StepModelCall || claim.Fence != 1 || claim.Attempt != 1 || claim.MaxAttempts != 3 {
 		t.Fatalf("claim fields = %+v", claim)
 	}
 
@@ -335,6 +335,111 @@ func TestReleaseAndStaleFenceRejected(t *testing.T) {
 		Signal: harness.SignalComplete,
 	}); err != nil {
 		t.Fatalf("current worker commit failed: %v", err)
+	}
+}
+
+func TestClaimTakesOverExpiredLease(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+
+	claim1, ok, err := st.ClaimStep(ctx, "worker-1", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim 1: ok=%v err=%v", ok, err)
+	}
+	if claim1.MaxAttempts != 3 {
+		t.Fatalf("MaxAttempts = %d, want 3", claim1.MaxAttempts)
+	}
+	if _, err := st.pool.Exec(ctx,
+		`UPDATE steps SET lease_expires_at = now() - interval '1 second' WHERE id = $1::uuid`,
+		claim1.StepID,
+	); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+
+	claim2, ok, err := st.ClaimStep(ctx, "worker-2", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim expired step: ok=%v err=%v", ok, err)
+	}
+	if claim2.StepID != claim1.StepID || claim2.WorkerID != "worker-2" {
+		t.Fatalf("claim2 = %+v, want step %s owned by worker-2", claim2, claim1.StepID)
+	}
+	if claim2.Fence <= claim1.Fence || claim2.Attempt != claim1.Attempt+1 {
+		t.Fatalf("fence/attempt did not advance: claim1=%+v claim2=%+v", claim1, claim2)
+	}
+
+	if ok, err := st.HeartbeatStep(ctx, claim1, time.Minute); err != nil || ok {
+		t.Fatalf("stale heartbeat after takeover: ok=%v err=%v", ok, err)
+	}
+	if _, err := st.CommitOutcome(ctx, claim1, harness.StepOutcome{
+		Signal: harness.SignalComplete,
+	}); !errors.Is(err, ErrStaleLease) {
+		t.Fatalf("stale commit error = %v, want ErrStaleLease", err)
+	}
+	if _, err := st.CommitOutcome(ctx, claim2, harness.StepOutcome{
+		Signal: harness.SignalComplete,
+	}); err != nil {
+		t.Fatalf("new owner commit: %v", err)
+	}
+}
+
+func TestClaimSkipsExhaustedExpiredLease(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	claim, ok, err := st.ClaimStep(ctx, "worker-1", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if _, err := st.pool.Exec(ctx,
+		`UPDATE steps
+		 SET max_attempts = 1, lease_expires_at = now() - interval '1 second'
+		 WHERE id = $1::uuid`,
+		claim.StepID,
+	); err != nil {
+		t.Fatalf("expire exhausted step: %v", err)
+	}
+	if claim2, ok, err := st.ClaimStep(ctx, "worker-2", time.Minute); err != nil || ok {
+		t.Fatalf("exhausted expired step must not be claimable: claim=%+v ok=%v err=%v", claim2, ok, err)
+	}
+}
+
+func TestReleaseStepAfterHonorsDelay(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	claim1, ok, err := st.ClaimStep(ctx, "worker-1", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if _, err := st.ReleaseStepAfter(ctx, claim1, -time.Second); err == nil {
+		t.Fatal("negative release delay must fail")
+	}
+	released, err := st.ReleaseStepAfter(ctx, claim1, time.Hour)
+	if err != nil || !released {
+		t.Fatalf("ReleaseStepAfter: released=%v err=%v", released, err)
+	}
+	if claim2, ok, err := st.ClaimStep(ctx, "worker-2", time.Minute); err != nil || ok {
+		t.Fatalf("delayed step must not be claimable yet: claim=%+v ok=%v err=%v", claim2, ok, err)
+	}
+	if _, err := st.pool.Exec(ctx,
+		`UPDATE steps SET available_at = now() - interval '1 second' WHERE id = $1::uuid`,
+		claim1.StepID,
+	); err != nil {
+		t.Fatalf("make step due: %v", err)
+	}
+	claim2, ok, err := st.ClaimStep(ctx, "worker-2", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim after delay: ok=%v err=%v", ok, err)
+	}
+	if claim2.StepID != claim1.StepID || claim2.Fence <= claim1.Fence || claim2.Attempt != claim1.Attempt+1 {
+		t.Fatalf("claim2 = %+v, claim1 = %+v", claim2, claim1)
 	}
 }
 

@@ -120,6 +120,7 @@ type ClaimedStep struct {
 	Payload        []byte
 	Fence          int64
 	Attempt        int
+	MaxAttempts    int
 	WorkerID       string
 	LeaseExpiresAt time.Time
 }

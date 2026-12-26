@@ -15,8 +15,11 @@ import (
 	"github.com/icodehq/icode-platform/internal/harness"
 )
 
-// ClaimStep leases one pending step for workerID. It returns ok=false if no
-// runnable step is available.
+// ClaimStep leases one runnable step for workerID. A runnable step is either
+// pending and due, or running with an expired lease (a crashed or stalled
+// worker). Expired leases are taken over by bumping the fence and attempt, so
+// any stale worker's heartbeat and commit are rejected. It returns ok=false if
+// no runnable step is available.
 func (s *Store) ClaimStep(
 	ctx context.Context,
 	workerID string,
@@ -42,17 +45,21 @@ func (s *Store) ClaimStep(
 		payload []byte
 	)
 	err = tx.QueryRow(ctx,
-		`SELECT st.id::text, st.run_id::text, st.session_id::text, st.kind, st.payload, st.fence, st.attempt
+		`SELECT st.id::text, st.run_id::text, st.session_id::text, st.kind, st.payload,
+		        st.fence, st.attempt, st.max_attempts
 		 FROM steps st
 		 JOIN runs r ON r.id = st.run_id
-		 WHERE st.status = 'pending'
-		   AND st.available_at <= now()
-		   AND st.attempt < st.max_attempts
+		 WHERE st.attempt < st.max_attempts
 		   AND r.status IN ('queued', 'running')
-		 ORDER BY st.available_at, st.created_at
+		   AND (
+		       (st.status = 'pending' AND st.available_at <= now())
+		       OR (st.status = 'running' AND st.lease_expires_at IS NOT NULL AND st.lease_expires_at < now())
+		   )
+		 ORDER BY COALESCE(st.lease_expires_at, st.available_at), st.created_at
 		 FOR UPDATE OF st SKIP LOCKED
 		 LIMIT 1`,
-	).Scan(&claim.StepID, &claim.RunID, &claim.SessionID, &kind, &payload, &claim.Fence, &claim.Attempt)
+	).Scan(&claim.StepID, &claim.RunID, &claim.SessionID, &kind, &payload,
+		&claim.Fence, &claim.Attempt, &claim.MaxAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := tx.Rollback(ctx); err != nil {
 			return ClaimedStep{}, false, fmt.Errorf("rollback empty claim: %w", err)
@@ -121,16 +128,30 @@ func (s *Store) HeartbeatStep(ctx context.Context, claim ClaimedStep, leaseTTL t
 // ReleaseStep returns a still-owned running step to pending with a bumped
 // fence, allowing another worker to retry it after graceful shutdown.
 func (s *Store) ReleaseStep(ctx context.Context, claim ClaimedStep) (bool, error) {
+	return s.ReleaseStepAfter(ctx, claim, 0)
+}
+
+// ReleaseStepAfter returns a still-owned running step to pending after delay.
+// The delay is written to steps.available_at so retry backoff is enforced by
+// ClaimStep without sleeping in the worker.
+func (s *Store) ReleaseStepAfter(ctx context.Context, claim ClaimedStep, delay time.Duration) (bool, error) {
+	if delay < 0 {
+		return false, errors.New("release delay must not be negative")
+	}
+	delayMS := delay.Milliseconds()
+	if delay > 0 && delayMS == 0 {
+		delayMS = 1
+	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE steps
 		 SET status = 'pending',
 		     lease_owner = NULL,
 		     lease_expires_at = NULL,
 		     fence = fence + 1,
-		     available_at = now(),
+		     available_at = now() + ($4::bigint * interval '1 millisecond'),
 		     updated_at = now()
 		 WHERE id = $1::uuid AND lease_owner = $2 AND fence = $3 AND status = 'running'`,
-		claim.StepID, claim.WorkerID, claim.Fence,
+		claim.StepID, claim.WorkerID, claim.Fence, delayMS,
 	)
 	if err != nil {
 		return false, fmt.Errorf("release step: %w", err)
