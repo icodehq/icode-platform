@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/icodehq/icode-platform/internal/api"
 	"github.com/icodehq/icode-platform/internal/buildinfo"
 	"github.com/icodehq/icode-platform/internal/config"
 	"github.com/icodehq/icode-platform/internal/harness"
@@ -25,7 +26,7 @@ const usage = `Usage: icoded <command>
 Commands:
   migrate      Apply database migrations
   worker       Run the worker runtime
-  api          Run the API server (not implemented yet)
+  api          Run the HTTP/SSE API server
   maintenance  Run maintenance loops (not implemented yet)
   version      Print build information
   help         Show this help
@@ -59,7 +60,9 @@ func Run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return runMigrate(ctx, getenv, stdout, stderr)
 	case "worker":
 		return runWorker(ctx, getenv, stderr)
-	case "api", "maintenance":
+	case "api":
+		return runAPI(ctx, getenv, stderr)
+	case "maintenance":
 		fmt.Fprintf(stderr, "icoded %s: not implemented yet\n", args[0])
 		return 1
 	default:
@@ -126,6 +129,43 @@ func runWorker(ctx context.Context, getenv func(string) string, stderr io.Writer
 	}
 	if err := runner.Run(ctx); err != nil {
 		return fail(stderr, "worker", err)
+	}
+	return 0
+}
+
+func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) int {
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return fail(stderr, "api", err)
+	}
+	if err := cfg.ValidateAPI(); err != nil {
+		return fail(stderr, "api", err)
+	}
+	logger, err := logging.New(stderr, cfg.Log.Level, cfg.Log.Format)
+	if err != nil {
+		return fail(stderr, "api", err)
+	}
+	store, err := storage.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fail(stderr, "api", err)
+	}
+	defer store.Close()
+
+	hub := api.NewWakeupHub()
+	listener := api.NewListener(cfg.DatabaseURL, hub, logger)
+	server, err := api.New(api.Config{
+		ShutdownGrace: cfg.API.ShutdownGrace,
+	}, api.Deps{
+		Store:    store,
+		Logger:   logger,
+		Hub:      hub,
+		Listener: listener,
+	})
+	if err != nil {
+		return fail(stderr, "api", err)
+	}
+	if err := server.Run(ctx, cfg.API.HTTPAddr); err != nil {
+		return fail(stderr, "api", err)
 	}
 	return 0
 }

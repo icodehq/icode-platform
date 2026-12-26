@@ -47,6 +47,27 @@ func (s *Store) CreateSession(ctx context.Context, agentID, title string) (Sessi
 	}, nil
 }
 
+// GetSession loads a session by ID.
+func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
+	if id == "" {
+		return Session{}, errors.New("session ID is required")
+	}
+	var session Session
+	err := s.pool.QueryRow(ctx,
+		`SELECT agent_id::text, title, status, next_sequence, created_at, updated_at
+		 FROM sessions WHERE id = $1::uuid`, id,
+	).Scan(&session.AgentID, &session.Title, &session.Status, &session.NextSequence,
+		&session.CreatedAt, &session.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("select session: %w", err)
+	}
+	session.ID = id
+	return session, nil
+}
+
 // AppendEvent appends one durable event under the session row lock. If
 // idempotencyKey is non-empty and already exists for the session, the existing
 // event is returned without allocating a new sequence.
@@ -94,6 +115,9 @@ func (s *Store) AppendEvent(
 
 	ev, err := appendEventLocked(ctx, tx, sessionID, runID, stepID, draft, idempotencyKey)
 	if err != nil {
+		return events.Durable{}, err
+	}
+	if err := notifyStream(ctx, tx, sessionID); err != nil {
 		return events.Durable{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -251,6 +275,9 @@ func (s *Store) SubmitInput(
 	ev, err := appendEventLocked(ctx, tx, sessionID, runID, "",
 		events.Draft{Kind: events.KindAgentInput, Payload: payload}, idempotencyKey)
 	if err != nil {
+		return InputResult{}, err
+	}
+	if err := notifyStream(ctx, tx, sessionID); err != nil {
 		return InputResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

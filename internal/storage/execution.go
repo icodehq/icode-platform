@@ -533,6 +533,11 @@ func (s *Store) CommitOutcome(
 		result.RunStatus = "failed"
 	}
 
+	if len(result.EventIDs) > 0 {
+		if err := notifyStream(ctx, tx, claim.SessionID); err != nil {
+			return CommitResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return CommitResult{}, fmt.Errorf("commit outcome: %w", err)
 	}

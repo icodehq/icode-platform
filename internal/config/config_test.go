@@ -38,11 +38,17 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Model.Provider != DefaultModelProvider || cfg.Model.BaseURL != "" || cfg.Model.APIKey != "" || cfg.Model.BearerAuth {
 		t.Errorf("Model defaults = %+v", cfg.Model)
 	}
+	if cfg.API.HTTPAddr != DefaultHTTPAddr || cfg.API.ShutdownGrace != DefaultShutdownGrace {
+		t.Errorf("API defaults = %+v", cfg.API)
+	}
 	if err := cfg.ValidateDatabase(); err == nil {
 		t.Fatal("ValidateDatabase should require ICODE_DATABASE_URL")
 	}
 	if err := cfg.ValidateWorker(); err == nil {
 		t.Fatal("ValidateWorker should require database and model URL")
+	}
+	if err := cfg.ValidateAPI(); err == nil {
+		t.Fatal("ValidateAPI should require ICODE_DATABASE_URL")
 	}
 }
 
@@ -52,6 +58,7 @@ func TestLoadParsesValues(t *testing.T) {
 		"ICODE_LOG_LEVEL":           "debug",
 		"ICODE_LOG_FORMAT":          "text",
 		"ICODE_NODE_ID":             "node-a",
+		"ICODE_HTTP_ADDR":           "127.0.0.1:9090",
 		"ICODE_WORKER_CONCURRENCY":  "8",
 		"ICODE_LEASE_TTL":           "45s",
 		"ICODE_HEARTBEAT_INTERVAL":  "15s",
@@ -88,6 +95,47 @@ func TestLoadParsesValues(t *testing.T) {
 	}
 	if err := cfg.ValidateWorker(); err != nil {
 		t.Errorf("ValidateWorker: %v", err)
+	}
+	if cfg.API.HTTPAddr != "127.0.0.1:9090" {
+		t.Errorf("API HTTPAddr = %q", cfg.API.HTTPAddr)
+	}
+	if cfg.API.ShutdownGrace != cfg.Worker.ShutdownGrace {
+		t.Errorf("API ShutdownGrace = %v, want %v", cfg.API.ShutdownGrace, cfg.Worker.ShutdownGrace)
+	}
+	if err := cfg.ValidateAPI(); err != nil {
+		t.Errorf("ValidateAPI: %v", err)
+	}
+}
+
+func TestValidateAPI(t *testing.T) {
+	valid := func() Config {
+		return Config{
+			DatabaseURL: "postgres://localhost/icode",
+			API: APIConfig{
+				HTTPAddr:      ":8080",
+				ShutdownGrace: 10 * time.Second,
+			},
+		}
+	}
+	if err := valid().ValidateAPI(); err != nil {
+		t.Fatalf("valid API config rejected: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"missing database", func(c *Config) { c.DatabaseURL = "" }},
+		{"empty addr", func(c *Config) { c.API.HTTPAddr = " " }},
+		{"shutdown grace", func(c *Config) { c.API.ShutdownGrace = 0 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := valid()
+			tc.mutate(&cfg)
+			if err := cfg.ValidateAPI(); err == nil {
+				t.Fatalf("expected validation error for %+v", cfg)
+			}
+		})
 	}
 }
 

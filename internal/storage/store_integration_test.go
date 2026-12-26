@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/icodehq/icode-platform/internal/events"
 	"github.com/icodehq/icode-platform/internal/harness"
 )
@@ -197,6 +199,136 @@ func TestAppendEventConcurrentOrder(t *testing.T) {
 	for seq := int64(1); seq <= n; seq++ {
 		if !seen[seq] {
 			t.Fatalf("missing sequence %d", seq)
+		}
+	}
+}
+
+func TestGetSessionAndListEvents(t *testing.T) {
+	st, ctx := testStore(t)
+	agent, session := seedSession(t, st, ctx)
+
+	got, err := st.GetSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if got.ID != session.ID || got.AgentID != agent.ID || got.Title != session.Title ||
+		got.Status != "active" || got.NextSequence != 1 || got.CreatedAt.IsZero() {
+		t.Fatalf("session = %+v", got)
+	}
+	if _, err := st.GetSession(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing session err = %v, want ErrNotFound", err)
+	}
+
+	first, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1")
+	if err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	payload, err := json.Marshal(harness.AgentInputPayload{
+		Kind:    harness.AgentInputKindMessage,
+		Content: []harness.ContentBlock{{Type: harness.ContentTypeText, Text: "second"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.AppendEvent(ctx, session.ID, first.RunID, "",
+		events.Draft{Kind: events.KindAgentInput, Payload: payload}, "idem-2")
+	if err != nil {
+		t.Fatalf("AppendEvent second: %v", err)
+	}
+	third, err := st.AppendEvent(ctx, session.ID, first.RunID, "",
+		events.Draft{Kind: events.KindAgentInput, Payload: payload}, "idem-3")
+	if err != nil {
+		t.Fatalf("AppendEvent third: %v", err)
+	}
+
+	page, err := st.ListEvents(ctx, session.ID, 0, 2)
+	if err != nil {
+		t.Fatalf("ListEvents page 1: %v", err)
+	}
+	if len(page) != 2 || page[0].Sequence != first.Event.Sequence || page[1].Sequence != second.Sequence {
+		t.Fatalf("page 1 = %+v", page)
+	}
+	if page[0].Kind != events.KindAgentInput || page[0].SessionID != session.ID || len(page[0].Payload) == 0 {
+		t.Fatalf("page 1 first event = %+v", page[0])
+	}
+
+	page, err = st.ListEvents(ctx, session.ID, second.Sequence, 10)
+	if err != nil {
+		t.Fatalf("ListEvents page 2: %v", err)
+	}
+	if len(page) != 1 || page[0].Sequence != third.Sequence || page[0].ID != third.ID {
+		t.Fatalf("page 2 = %+v", page)
+	}
+
+	page, err = st.ListEvents(ctx, session.ID, third.Sequence, 10)
+	if err != nil {
+		t.Fatalf("ListEvents empty: %v", err)
+	}
+	if len(page) != 0 {
+		t.Fatalf("empty page = %+v", page)
+	}
+	if _, err := st.ListEvents(ctx, session.ID, -1, 10); err == nil {
+		t.Fatal("negative after sequence must fail")
+	}
+	if _, err := st.ListEvents(ctx, "", 0, 10); err == nil {
+		t.Fatal("empty session ID must fail")
+	}
+}
+
+func TestWritesNotifyStream(t *testing.T) {
+	st, ctx := testStore(t)
+	_, session := seedSession(t, st, ctx)
+
+	conn, err := pgx.Connect(ctx, os.Getenv(testDatabaseEnv))
+	if err != nil {
+		t.Fatalf("connect listener: %v", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}()
+	if _, err := conn.Exec(ctx, "LISTEN icode_stream"); err != nil {
+		t.Fatalf("LISTEN icode_stream: %v", err)
+	}
+
+	if _, err := st.SubmitInput(ctx, session.ID, testInput("hello"), "idem-1"); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	waitStreamNotification(t, ctx, conn, session.ID)
+
+	claim, ok, err := st.ClaimStep(ctx, "worker-1", 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("ClaimStep: ok=%v err=%v", ok, err)
+	}
+	payload, err := json.Marshal(harness.ModelOutputPayload{
+		Content:      []harness.ContentBlock{{Type: harness.ContentTypeText, Text: "hi"}},
+		FinishReason: harness.FinishStop,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CommitOutcome(ctx, claim, harness.StepOutcome{
+		Events:    []events.Draft{{Kind: events.KindModelOutput, Payload: payload}},
+		Signal:    harness.SignalComplete,
+		StoppedBy: harness.StoppedByModel,
+	}); err != nil {
+		t.Fatalf("CommitOutcome: %v", err)
+	}
+	waitStreamNotification(t, ctx, conn, session.ID)
+}
+
+func waitStreamNotification(t *testing.T, ctx context.Context, conn *pgx.Conn, sessionID string) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for {
+		notification, err := conn.WaitForNotification(waitCtx)
+		if err != nil {
+			t.Fatalf("wait for stream notification: %v", err)
+		}
+		if notification.Channel == "icode_stream" && notification.Payload == sessionID {
+			return
 		}
 	}
 }

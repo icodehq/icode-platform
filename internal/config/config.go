@@ -27,6 +27,7 @@ const (
 	ProviderAnthropic        = "anthropic"
 	DefaultLogLevel          = "info"
 	DefaultLogFormat         = "json"
+	DefaultHTTPAddr          = ":8080"
 )
 
 // Config is the process configuration shared by icoded subcommands.
@@ -35,6 +36,7 @@ type Config struct {
 	Log         LogConfig
 	Worker      WorkerConfig
 	Model       ModelConfig
+	API         APIConfig
 }
 
 // LogConfig configures structured logging.
@@ -62,6 +64,12 @@ type ModelConfig struct {
 	APIKey           string
 	AnthropicVersion string
 	BearerAuth       bool
+}
+
+// APIConfig configures the HTTP/SSE API server.
+type APIConfig struct {
+	HTTPAddr      string
+	ShutdownGrace time.Duration
 }
 
 // Load reads configuration from getenv (os.Getenv when nil) and applies
@@ -92,6 +100,9 @@ func Load(getenv func(string) string) (Config, error) {
 			APIKey:           getenv("ICODE_MODEL_API_KEY"),
 			AnthropicVersion: envString(getenv, "ICODE_ANTHROPIC_VERSION", ""),
 		},
+		API: APIConfig{
+			HTTPAddr: envString(getenv, "ICODE_HTTP_ADDR", DefaultHTTPAddr),
+		},
 	}
 
 	var err error
@@ -110,6 +121,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.Worker.ShutdownGrace, err = envDuration(getenv, "ICODE_SHUTDOWN_GRACE", DefaultShutdownGrace); err != nil {
 		return Config{}, err
 	}
+	cfg.API.ShutdownGrace = cfg.Worker.ShutdownGrace
 	if cfg.Worker.RetryBaseDelay, err = envDuration(getenv, "ICODE_RETRY_BASE_DELAY", DefaultRetryBaseDelay); err != nil {
 		return Config{}, err
 	}
@@ -127,6 +139,21 @@ func Load(getenv func(string) string) (Config, error) {
 func (c Config) ValidateDatabase() error {
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		return errors.New("ICODE_DATABASE_URL is required")
+	}
+	return nil
+}
+
+// ValidateAPI reports whether configuration required by the HTTP API server is
+// present and internally consistent.
+func (c Config) ValidateAPI() error {
+	if err := c.ValidateDatabase(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.API.HTTPAddr) == "" {
+		return errors.New("ICODE_HTTP_ADDR must not be empty")
+	}
+	if c.API.ShutdownGrace <= 0 {
+		return errors.New("ICODE_SHUTDOWN_GRACE must be positive")
 	}
 	return nil
 }

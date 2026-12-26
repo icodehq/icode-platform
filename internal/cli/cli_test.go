@@ -56,14 +56,23 @@ func TestHelpAndUnknownCommands(t *testing.T) {
 }
 
 func TestNotImplementedCommands(t *testing.T) {
-	for _, command := range []string{"api", "maintenance"} {
-		var stdout, stderr bytes.Buffer
-		if code := Run(context.Background(), []string{command}, nil, &stdout, &stderr); code != 1 {
-			t.Errorf("%s exit code = %d, want 1", command, code)
-		}
-		if !strings.Contains(stderr.String(), "not implemented") {
-			t.Errorf("%s stderr = %q", command, stderr.String())
-		}
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"maintenance"}, nil, &stdout, &stderr); code != 1 {
+		t.Errorf("maintenance exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "not implemented") {
+		t.Errorf("maintenance stderr = %q", stderr.String())
+	}
+}
+
+func TestAPIRequiresDatabaseURL(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"api"}, envMap(nil), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "ICODE_DATABASE_URL") {
+		t.Errorf("stderr = %q", stderr.String())
 	}
 }
 
