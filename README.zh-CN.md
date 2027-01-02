@@ -89,32 +89,28 @@ Harness 在每一步都从事件日志重建上下文，对长历史做压缩，
 - **无状态 worker**：领取 step、运行 Harness、提交新事件；不保留任何本地运行状态。
 - **沙箱与机器守护进程（Sandboxes and machine daemons）**：隔离的执行环境——工具调用在带独立文件系统和进程树的沙箱里运行；沙箱跑在 BYO 机器的工作区上（经出站机器守护进程接入），或使用池里的临时沙箱；不开入站端口；不受信任的工作不会悄悄回退到宿主机。
 
-```mermaid
-flowchart TB
-    subgraph CTRL["控制面"]
-        CP["控制面 API<br/>频道 · 工作项 · 资源 · grant"]
-        GW["模型网关<br/>配额 · 用量 · 审计"]
-    end
-    subgraph STORE["存储（Storage）"]
-        DB[("PostgreSQL<br/>事件日志 · 资源 · grant · 审计")]
-        OBJ[("对象存储<br/>artifact · 上传文件 · 工作区快照")]
-    end
-    W["无状态 worker<br/>领取 step · 运行 Harness · 提交事件"]
-    subgraph EXEC["沙箱与机器守护进程（Sandboxes and machine daemons）"]
-        SB["沙箱<br/>隔离工作区 · 独立文件系统与进程树"]
-        MD["机器守护进程<br/>出站守护进程 · 无入站端口"]
-        MD -->|"承载工作区"| SB
-    end
-    MP["OpenAI-compatible · Anthropic · 私有模型"]
+```text
+控制面
+  API · resources · grants · 模型网关
 
-    CP -->|"读取 / 追加"| DB
-    CP -->|"上传文件"| OBJ
-    W -->|"领取 step · 读取事件"| DB
-    W -->|"提交事件"| DB
-    W -->|"写入 artifact"| OBJ
-    W -->|"模型调用"| GW
-    GW --> MP
-    W -->|"工具批次"| SB
+   │  资源 · grant · 审计
+   ▼
+
+存储
+  PostgreSQL 事件日志 · 资源 · grant · 审计
+  对象存储 · artifact · 上传文件 · 工作区快照
+  按项目和 workspace 隔离
+
+   ▲
+   │  领取 step · 提交事件
+
+无状态 worker
+  运行 Harness · 不保留本地状态
+   ├── 模型调用（经模型网关）──▶ 模型提供方
+   │                             OpenAI-compatible · Anthropic · 私有模型
+   └── 工具批次 ───────────────▶ 沙箱与机器守护进程
+                                 隔离 workspace · 文件与工具留在本机
+                                 出站连接 · 无入站端口
 ```
 
 工作项按轮次推进。一个轮次由若干 step 组成，直到 agent 给出回复、交付成果，或需要等待某个人。

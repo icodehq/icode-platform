@@ -89,32 +89,32 @@ The platform has four parts:
 - **Stateless workers** claim steps, run the harness, and commit new events; they keep no local run state.
 - **Sandboxes and machine daemons** — isolated execution environments: tool calls run in a sandbox with its own filesystem and process tree, either on a workspace on a BYO machine reached through an outbound machine daemon or in an ephemeral sandbox from a pool; no inbound ports; untrusted work never silently falls back to the host.
 
-```mermaid
-flowchart TB
-    subgraph CTRL["Control plane"]
-        CP["Control-plane API<br/>channels · work items · resources · grants"]
-        GW["Model gateway<br/>quota · usage · audit"]
-    end
-    subgraph STORE["Storage"]
-        DB[("PostgreSQL<br/>event log · resources · grants · audit")]
-        OBJ[("Object storage<br/>artifacts · uploads · snapshots")]
-    end
-    W["Stateless workers<br/>claim a step · run harness · commit events"]
-    subgraph EXEC["Sandboxes and machine daemons"]
-        SB["Sandbox<br/>isolated workspace · own filesystem and process tree"]
-        MD["Machine daemon<br/>outbound daemon · no inbound ports"]
-        MD -->|"hosts workspace"| SB
-    end
-    MP["OpenAI-compatible · Anthropic · private models"]
-
-    CP -->|"read / append"| DB
-    CP -->|"uploads"| OBJ
-    W -->|"claim step · read events"| DB
-    W -->|"commit events"| DB
-    W -->|"store artifacts"| OBJ
-    W -->|"model call"| GW
-    GW --> MP
-    W -->|"tool batch"| SB
+```text
+             ┌─────────────────────────────────────────────────────┐
+             │                    Control plane                    │
+             │      API · resources · grants · model gateway       │
+             └──────────────────────────┬──────────────────────────┘
+                                        │ resources · grants · audit
+             ┌──────────────────────────▼──────────────────────────┐
+             │                       Storage                       │
+             │  PostgreSQL — event log, resources, grants, audit   │
+             │   Object storage — artifacts, uploads, snapshots    │
+             │         isolated per project and workspace          │
+             └──────────────────────────▲──────────────────────────┘
+                                        │ claim a step · commit events
+             ┌──────────────────────────┴──────────────────────────┐
+             │                  Stateless workers                  │
+             │           run the harness · keep no state           │
+             └───────┬─────────────────────────────────────┬───────┘
+         model calls │                                     │ tool batches
+ (via model gateway) │                                     │
+                     ▼                                     ▼
+    ┌─────────────────────────────────┐  ┌───────────────────────────────────┐
+    │         Model providers         │  │   Sandboxes and machine daemons   │
+    │        OpenAI-compatible        │  │  isolated workspace · files and   │
+    │            Anthropic            │  │   tools stay on your machines ·   │
+    │         private models          │  │    outbound · no inbound ports    │
+    └─────────────────────────────────┘  └───────────────────────────────────┘
 ```
 
 Work on a work item proceeds in turns. A turn is a series of steps that ends with a reply, a finished deliverable, or a wait on a person.
