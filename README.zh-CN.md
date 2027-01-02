@@ -120,19 +120,6 @@ flowchart TB
 - **没有静默回退。** agent 工作在隔离的工作区里运行，只使用明确绑定的工具；不受信任的工作不会悄悄跑在宿主机上。
 - **没有 call-home，没有遥测。** 平台不回连厂商，也不需要厂商账号。
 
-## 开源核心模式
-
-iCode Platform 采用 open-core 模式。开源核心完整、可直接用于单个团队或自托管场景；规模更大的组织可以叠加独立的商业企业版。
-
-| 开源核心 | 企业版（独立商业授权） |
-| --- | --- |
-| Agent 工作区、共享频道、工作项、文件、技能与工具 | 全公司统一登录（SSO）、目录同步、部门与角色 |
-| 风险审批、本地管理、用户与角色、审计历史、用量视图 | 策略引擎、审批链、合规级审计与导出、留存策略、DLP |
-| 自托管、私有与本地模型、物理隔离环境安装 | 高可用、备份与灾难恢复、企业级管理控制台 |
-| 公共 API 与嵌入 SDK | 高级隔离等级、专属 worker 池、成本分摊与计费 |
-
-开源核心没有人为限制，也没有为付费功能预留的空占位。
-
 ## iCode Platform 不是什么
 
 - 不是可视化工作流画布，也不是低代码应用编辑器。你描述要的结果，agent 自己决定步骤。
@@ -152,4 +139,4 @@ iCode Platform 按自托管设计，一套部署包含三部分：
 
 ---
 
-[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · 许可证：AGPL-3.0-or-later
+[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · 许可证：[AGPL-3.0-or-later](LICENSE)

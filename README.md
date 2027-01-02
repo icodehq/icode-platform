@@ -120,19 +120,6 @@ Work on a work item proceeds in turns. A turn is a series of steps that ends wit
 - **No silent fallback.** Agent work runs in isolated workspaces with explicit tools and bindings; untrusted work never quietly runs on the host.
 - **No call-home, no telemetry.** The platform does not phone home or require a vendor account.
 
-## Open-core model
-
-iCode Platform is open core. The open-source core is complete and useful for a single team or a self-hoster; larger organizations can add a separate commercial enterprise edition.
-
-| Open-source core | Enterprise edition (separate, commercial) |
-| --- | --- |
-| Agent workspace, shared channels, work items, files, skills, and tools | Company-wide sign-in (SSO), directory sync, departments and roles |
-| Risk approvals, local admin, users and roles, audit history, usage view | Policy engine, approval chains, compliance-grade audit and export, retention, DLP |
-| Self-hosting, private and local models, air-gapped installation | High availability, backup and disaster recovery, enterprise admin console |
-| Public API and embed SDK | Advanced isolation tiers, dedicated worker pools, cost allocation and billing |
-
-The open-source core has no artificial limits and no empty placeholders for paid features.
-
 ## What iCode Platform is not
 
 - Not a drag-and-drop workflow canvas or a low-code app editor. You describe the outcome; the agent works out the steps.
@@ -152,4 +139,4 @@ Point the model gateway at your providers, define org and project scopes, and gr
 
 ---
 
-[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · License: AGPL-3.0-or-later
+[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · License: [AGPL-3.0-or-later](LICENSE)
