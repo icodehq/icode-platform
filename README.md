@@ -78,20 +78,21 @@ The analyst delegated the work and approved one decision. She did not draw a wor
 
 ## Architecture
 
-The platform has five parts:
+The platform has four parts:
 
-- **Control-plane API** accepts work, channels, and resource changes.
+- **Control plane** — the control-plane API and the model gateway: the API accepts work, channels, and resource changes; the gateway is the single route to model providers for quota, usage, and audit.
 - **PostgreSQL** holds the append-only event log, the source of truth for agent state, plus resources, grants, and audit records.
 - **Stateless workers** claim steps, run the harness, and commit new events; they keep no local run state.
 - **Machine daemons** run on machines you own, connect outbound, and execute tools where the data lives.
-- **Model gateway** is the single route to model providers for quota, usage, and audit.
 
 ```mermaid
 flowchart TB
-    CP["Control-plane API<br/>channels · work items · resources · grants"]
+    subgraph CTRL["Control plane"]
+        CP["Control-plane API<br/>channels · work items · resources · grants"]
+        GW["Model gateway<br/>quota · usage · audit"]
+    end
     DB[("PostgreSQL<br/>append-only event log · resources · audit")]
     W["Stateless workers<br/>claim a step · run harness · commit events"]
-    GW["Model gateway<br/>quota · usage · audit"]
     MP["OpenAI-compatible · Anthropic · private models"]
     MD["Machine daemon<br/>outbound connection · no inbound ports"]
     TOOLS["Tools and files on your machines"]
@@ -129,13 +130,14 @@ Work on a work item proceeds in turns. A turn is a series of steps that ends wit
 
 ## Deployment
 
-iCode Platform is self-hosted by design. A deployment has three parts:
+iCode Platform is self-hosted by design. A deployment has four parts:
 
+- **Control plane** — the control-plane API and the model gateway: the API accepts work, channels, and resource changes; the gateway is the single route to model providers for quota, usage, and audit.
 - **PostgreSQL** — the event log and resource store.
 - **Stateless workers** — processes that claim and execute steps; run more of them for throughput, and none is held by an idle agent.
 - **Machine daemons** — one per machine agents may use, each connecting outbound to the control plane.
 
-Point the model gateway at your providers, define org and project scopes, and grant projects access to machines, skills, and secrets. The same setup runs on one host for a single team and across a private cluster for more capacity; machines need only an outbound path to the control plane.
+Connect your model providers through the model gateway, define org and project scopes, and grant projects access to machines, skills, and secrets. The same setup runs on one host for a single team and across a private cluster for more capacity; machines need only an outbound path to the control plane.
 
 ---
 
