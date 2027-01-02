@@ -152,4 +152,4 @@ Connect your model providers through the model gateway, configure PostgreSQL and
 
 ---
 
-[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · License: [AGPL-3.0-or-later](LICENSE)
+[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · License: [AGPL-3.0](LICENSE)

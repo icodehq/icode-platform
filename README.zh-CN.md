@@ -148,4 +148,4 @@ iCode Platform 按自托管设计，一套部署包含四部分：
 
 ---
 
-[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · 许可证：[AGPL-3.0-or-later](LICENSE)
+[github.com/icodehq/icode-platform](https://github.com/icodehq/icode-platform) · 许可证：[AGPL-3.0](LICENSE)
