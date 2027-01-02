@@ -47,6 +47,10 @@ Agent state is an append-only event log in Postgres, and the scheduling unit is 
 
 Keep the machines, workspaces, tools, and credentials you already have. A machine joins with an outbound-only daemon, so it needs no inbound ports or firewall openings, and tools execute on the machine where the data lives. Bring your own models through OpenAI-compatible endpoints, Anthropic, or private and local deployments.
 
+### Isolation by default
+
+Every tool call an agent makes runs in an isolated sandbox with its own filesystem and process tree; a sandbox is either a workspace on a BYO (bring your own) machine reached through an outbound machine daemon or an ephemeral sandbox from a pool. Workspace files, uploads, and artifacts live in isolated storage scoped to the project and workspace, and are not shared across workspaces without an explicit grant. Untrusted work never silently runs on the host.
+
 ### Shared resources and governance
 
 Resources live at org and project scope. Machines, model providers, skills, and secrets are shared resources; a project reaches them through a grant. Every model call passes through the model gateway, the single entry point for quota, usage, and audit.
@@ -57,7 +61,7 @@ Approvals and questions are durable waiting states, not held threads: tool bindi
 
 ### Private by design
 
-A complete deployment is Postgres, stateless workers, and machine daemons; it fits on a single host or inside a private cloud, including air-gapped networks. There is no call-home and no telemetry. Data, models, access, and audit stay inside the enterprise.
+A complete deployment consists of the control plane, storage (PostgreSQL and object storage), stateless workers, and sandboxes and machine daemons; it fits on a single host or inside a private cloud, including air-gapped networks. There is no call-home and no telemetry. Data, models, access, and audit stay inside the enterprise.
 
 ### The harness
 
@@ -81,9 +85,9 @@ The analyst delegated the work and approved one decision. She did not draw a wor
 The platform has four parts:
 
 - **Control plane** — the control-plane API and the model gateway: the API accepts work, channels, and resource changes; the gateway is the single route to model providers for quota, usage, and audit.
-- **PostgreSQL** holds the append-only event log, the source of truth for agent state, plus resources, grants, and audit records.
+- **Storage** — PostgreSQL holds the append-only event log, resources, grants, and audit records; object storage holds artifacts, uploads, and workspace snapshots (S3-compatible or local filesystem), isolated by project and workspace scope.
 - **Stateless workers** claim steps, run the harness, and commit new events; they keep no local run state.
-- **Machine daemons** run on machines you own, connect outbound, and execute tools where the data lives.
+- **Sandboxes and machine daemons** — isolated execution environments: tool calls run in a sandbox with its own filesystem and process tree, either on a workspace on a BYO machine reached through an outbound machine daemon or in an ephemeral sandbox from a pool; no inbound ports; untrusted work never silently falls back to the host.
 
 ```mermaid
 flowchart TB
@@ -91,19 +95,26 @@ flowchart TB
         CP["Control-plane API<br/>channels · work items · resources · grants"]
         GW["Model gateway<br/>quota · usage · audit"]
     end
-    DB[("PostgreSQL<br/>append-only event log · resources · audit")]
+    subgraph STORE["Storage"]
+        DB[("PostgreSQL<br/>event log · resources · grants · audit")]
+        OBJ[("Object storage<br/>artifacts · uploads · snapshots")]
+    end
     W["Stateless workers<br/>claim a step · run harness · commit events"]
+    subgraph EXEC["Sandboxes and machine daemons"]
+        SB["Sandbox<br/>isolated workspace · own filesystem and process tree"]
+        MD["Machine daemon<br/>outbound daemon · no inbound ports"]
+        MD -->|"hosts workspace"| SB
+    end
     MP["OpenAI-compatible · Anthropic · private models"]
-    MD["Machine daemon<br/>outbound connection · no inbound ports"]
-    TOOLS["Tools and files on your machines"]
 
     CP -->|"read / append"| DB
-    DB -->|"claim step"| W
+    CP -->|"uploads"| OBJ
+    W -->|"claim step · read events"| DB
     W -->|"commit events"| DB
+    W -->|"store artifacts"| OBJ
     W -->|"model call"| GW
     GW --> MP
-    W -->|"tool batch"| MD
-    MD --> TOOLS
+    W -->|"tool batch"| SB
 ```
 
 Work on a work item proceeds in turns. A turn is a series of steps that ends with a reply, a finished deliverable, or a wait on a person.
@@ -118,7 +129,7 @@ Work on a work item proceeds in turns. A turn is a series of steps that ends wit
 - **Data stays inside your boundary.** Files, prompts, traces, and results stay on your infrastructure — a single host, a private cluster, or an air-gapped network.
 - **Your models, your endpoints.** Use OpenAI-compatible endpoints, Anthropic, or private deployments; restrict which projects can use which providers.
 - **Access and audit by design.** Org and project scopes, grants over shared resources, per-tool approval modes, and a complete event log of actions, approvals, and usage.
-- **No silent fallback.** Agent work runs in isolated workspaces with explicit tools and bindings; untrusted work never quietly runs on the host.
+- **No silent fallback.** Tool calls run in isolated sandboxes with explicit tools and bindings, and files and artifacts stay in isolated storage scoped to the project and workspace; untrusted work never quietly runs on the host.
 - **No call-home, no telemetry.** The platform does not phone home or require a vendor account.
 
 ## What iCode Platform is not
@@ -133,11 +144,11 @@ Work on a work item proceeds in turns. A turn is a series of steps that ends wit
 iCode Platform is self-hosted by design. A deployment has four parts:
 
 - **Control plane** — the control-plane API and the model gateway: the API accepts work, channels, and resource changes; the gateway is the single route to model providers for quota, usage, and audit.
-- **PostgreSQL** — the event log and resource store.
+- **Storage** — PostgreSQL for the event log, resources, grants, and audit records, plus object storage for artifacts, uploads, and workspace snapshots (S3-compatible or local filesystem), isolated by project and workspace scope.
 - **Stateless workers** — processes that claim and execute steps; run more of them for throughput, and none is held by an idle agent.
-- **Machine daemons** — one per machine agents may use, each connecting outbound to the control plane.
+- **Sandboxes and machine daemons** — isolated execution environments: sandboxes run on BYO machine workspaces through outbound machine daemons or as ephemeral sandboxes from a pool, with no inbound ports; machine daemons connect outbound to the control plane.
 
-Connect your model providers through the model gateway, define org and project scopes, and grant projects access to machines, skills, and secrets. The same setup runs on one host for a single team and across a private cluster for more capacity; machines need only an outbound path to the control plane.
+Connect your model providers through the model gateway, configure PostgreSQL and object storage, define org and project scopes, and grant projects access to machines, skills, and secrets. The same setup runs on one host for a single team and across a private cluster for more capacity; machines need only an outbound path to the control plane.
 
 ---
 
